@@ -6642,6 +6642,15 @@ private extern(C++) class AddMemberVisitor : Visitor
          * }
          */
         sid.scopesym = sds;
+        // Remember it, so that a lookup of one of its members before the
+        // condition is evaluated can trigger the evaluation, see
+        // `includeStaticIfsDeclaring`.
+        if (sds.isModule())
+        {
+            if (!sds.pendingStaticIfs)
+                sds.pendingStaticIfs = new Dsymbols();
+            sds.pendingStaticIfs.push(sid);
+        }
     }
 
 
@@ -8574,6 +8583,8 @@ private extern(C++) class SearchVisitor : Visitor
         {
             //printf(" look in locals\n");
             auto s1 = sds.symtab.lookup(ident);
+            if (!s1 && sds.pendingStaticIfs && includeStaticIfsDeclaring(sds, ident))
+                s1 = sds.symtab.lookup(ident);
             if (s1)
             {
                 //printf("\tfound in locals = '%s.%s'\n",toChars(),s1.toChars());
@@ -9433,6 +9444,80 @@ extern(C++) class ImportAllVisitor : Visitor
     override void visit(StaticIfDeclaration _) {}
     // do not evaluate aggregate before semantic pass
     override void visit(StaticForeachDeclaration _) {}
+}
+
+/*****************************************
+ * The members of a `static if` declaration are only added to the enclosing
+ * scope once its condition has been evaluated, which normally happens when
+ * semantic analysis reaches the declaration. A symbol declared in it can
+ * however be looked up earlier, e.g. from a function signature that comes
+ * before it in the same module, or from another module that is analyzed
+ * while the declaring module's analysis is still in progress (cyclic
+ * imports). Such lookups used to fail with "undefined identifier", making
+ * successful compilation depend on declaration and module order.
+ *
+ * This evaluates the conditions of the pending module-level `static if`
+ * declarations of `sds` that may declare `ident`, adding the members of the
+ * chosen branches, as semantic analysis would do later anyway.
+ *
+ * Params:
+ *   sds = module whose symbol table lacks `ident`
+ *   ident = identifier that is looked up
+ * Returns:
+ *   whether the symbol table of `sds` may have changed
+ */
+private bool includeStaticIfsDeclaring(ScopeDsymbol sds, Identifier ident)
+{
+    static extern (C++) final class DeclaresVisitor : Visitor
+    {
+        alias visit = Visitor.visit;
+        Identifier ident;
+        bool result;
+
+        extern (D) this(Identifier ident) { this.ident = ident; }
+
+        bool declares(Dsymbols* ds)
+        {
+            return ds.foreachDsymbol((Dsymbol s) { s.accept(this); return int(result); }) != 0;
+        }
+
+        override void visit(Dsymbol s) { result = s.ident == ident; }
+        override void visit(AttribDeclaration ad) { result = declares(ad.decl); }
+        override void visit(ConditionalDeclaration cd) { result = declares(cd.decl) || declares(cd.elsedecl); }
+        override void visit(StaticForeachDeclaration) { result = false; }
+    }
+    scope v = new DeclaresVisitor(ident);
+
+    bool changed;
+    auto pending = sds.pendingStaticIfs;
+    // Including a `static if` can add further (nested) ones to `pending`.
+    for (size_t i = 0; i < pending.length;)
+    {
+        auto sif = (*pending)[i].isAttribDeclaration().isStaticIfDeclaration();
+        if (sif.errors || sif.condition.inc != Include.notComputed)
+        {
+            pending.remove(i); // done, nothing left to add lazily
+            continue;
+        }
+        ++i;
+        if (!sif._scope || !v.declares(sif.decl) && !v.declares(sif.elsedecl))
+            continue;
+        // The condition belongs to the declaration's scope, not to the
+        // (possibly speculative) context of the lookup.
+        const oldGag = global.gag;
+        global.gag = 0;
+        // The condition can look up symbols in `sds`, which is being searched.
+        auto m = sds.isModule();
+        const oldInsearch = m && m.insearch;
+        if (m)
+            m.insearch = false;
+        sif.include(sif._scope); // does nothing if already in progress
+        if (m)
+            m.insearch = oldInsearch;
+        global.gag = oldGag;
+        changed = true;
+    }
+    return changed;
 }
 
 /***************************************

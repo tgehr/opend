@@ -337,6 +337,7 @@ public:
     unsigned endlinnum;         // the linnumber of the statement after the scope (0 if unknown)
     Dsymbols *importedScopes;   // imported Dsymbol's
     Visibility::Kind *visibilities;   // array of `Visibility.Kind`, one for each import
+    Dsymbols *pendingStaticIfs; // `static if`s whose members may still have to be added
 
 private:
     BitArray accessiblePackages, privateAccessiblePackages;

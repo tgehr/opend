@@ -619,6 +619,7 @@ public:
     uint32_t endlinnum;
     Array<Dsymbol* >* importedScopes;
     Visibility::Kind* visibilities;
+    Array<Dsymbol* >* pendingStaticIfs;
 private:
     BitArray accessiblePackages;
     BitArray privateAccessiblePackages;

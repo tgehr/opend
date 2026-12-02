@@ -1156,6 +1156,9 @@ extern (C++) class ScopeDsymbol : Dsymbol
     /// symbols whose members have been imported, i.e. imported modules and template mixins
     Dsymbols* importedScopes;
     Visibility.Kind* visibilities; // array of Visibility.Kind, one for each import
+    /// `static if` declarations whose members may still have to be added to this scope,
+    /// see `dmd.dsymbolsem.includeStaticIfsDeclaring`
+    Dsymbols* pendingStaticIfs;
 
 private:
 
