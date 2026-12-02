@@ -886,7 +886,7 @@ private extern(C++) final class DsymbolSemanticVisitor : Visitor
         /* If scope's alignment is the default, use the type's alignment,
          * otherwise the scope overrrides.
          */
-        if (dsym.alignment.isDefault())
+        if (dsym.alignment.isDefault() && !tentativelySizeFieldStruct(dsym, sc))
             dsym.alignment = dsym.type.alignment(); // use type's alignment
 
         //printf("sc.stc = %x\n", sc.stc);
@@ -9435,6 +9435,54 @@ extern(C++) class ImportAllVisitor : Visitor
     override void visit(StaticForeachDeclaration _) {}
 }
 
+/***************************************
+ * The semantic of an instance field `vd` of a D aggregate takes the
+ * alignment of the field's type, which, for a struct, requires its size.
+ * When the struct's size depends on a declaration whose semantic is in
+ * progress further up the stack (e.g. through a `static if` in a template
+ * instance that refers back to it), it cannot be determined yet, and this
+ * used to fail with "no size because of forward reference", depending on
+ * the order of semantic analysis. However, the alignment is not needed
+ * before the aggregate's field offsets are set (`setFieldOffset`).
+ *
+ * So the struct's size is only determined tentatively here: if that fails
+ * for another reason than the struct (transitively) containing the field's
+ * aggregate, the field's alignment is left to `setFieldOffset`.
+ *
+ * Returns:
+ *   true if `vd.alignment` is left to `setFieldOffset`
+ */
+private bool tentativelySizeFieldStruct(VarDeclaration vd, Scope* sc)
+{
+    if (sc.flags & SCOPE.Cfile)
+        return false;
+    if (vd.storage_class & (STC.static_ | STC.extern_ | STC.manifest | STC.templateparameter |
+                            STC.gshared | STC.ctfe | STC.tls))
+        return false;
+    auto parent = vd.parent ? vd.parent.isAggregateDeclaration() : null;
+    if (!parent)
+        return false;
+    auto ts = vd.type.baseElemOf().isTypeStruct();
+    if (!ts || !ts.sym.alignment.isUnknown() || ts.sym.sizeok == Sizeok.done)
+        return false;
+    auto sd = ts.sym;
+
+    auto frame = TentativeSizing(parent);
+    tentativeSizings ~= &frame;
+    const ok = sd.determineSize(vd.loc);
+    tentativeSizings = tentativeSizings[0 .. $ - 1];
+
+    if (ok || sd.errors || sd.type.ty == Terror)
+        return false;
+    if (frame.cyclic)
+    {
+        // Recursive definition: report it now.
+        sd.determineSize(vd.loc);
+        return false;
+    }
+    return true;
+}
+
 extern(C++) void setFieldOffset(Dsymbol d, AggregateDeclaration ad, FieldState* fieldState, bool isunion)
 {
     scope v = new SetFieldOffsetVisitor(ad, fieldState, isunion);
@@ -9516,6 +9564,12 @@ private extern(C++) class SetFieldOffsetVisitor : Visitor
             assert(ts.sym != ad);   // already checked in ad.determineFields()
             if (!ts.sym.determineSize(vd.loc))
             {
+                // Might be resolvable later, see `tentativelySizeFieldStruct`.
+                if (tentativeSizings.length)
+                {
+                    ++tentativeSizingFailures;
+                    return;
+                }
                 vd.type = Type.terror;
                 vd.errors = true;
                 return;
@@ -9536,6 +9590,10 @@ private extern(C++) class SetFieldOffsetVisitor : Visitor
 
         const sz = t.size(vd.loc);
         assert(sz != SIZE_INVALID && sz < uint.max);
+        // The type's alignment may have been left for now by the variable's
+        // semantic (see `tentativelySizeFieldStruct`); the size is known here.
+        if (vd.alignment.isDefault())
+            vd.alignment = vd.type.alignment();
         uint memsize = cast(uint)sz;                // size of member
         uint memalignsize = target.fieldalign(t);   // size of member for alignment purposes
         vd.offset = placeField(

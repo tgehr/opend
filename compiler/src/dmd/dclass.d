@@ -595,9 +595,21 @@ version (IN_LLVM) {} else
 
         FieldState fieldState;
         fieldState.offset = structsize;
+        const failures = tentativeSizingFailures;
         foreach (s; *members)
         {
             s.setFieldOffset(this, &fieldState, false);
+        }
+        if (tentativeSizingFailures != failures)
+        {
+            // Might be resolvable later, see `dmd.dsymbolsem.tentativelySizeFieldStruct`.
+            foreach (f; fields)
+                f.offset = 0;
+            fields.setDim(0);
+            structsize = 0;
+            alignsize = 0;
+            sizeok = Sizeok.none;
+            return;
         }
 
         sizeok = Sizeok.done;

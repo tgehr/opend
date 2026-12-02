@@ -295,10 +295,22 @@ version (IN_LLVM) {} else
         // Set the offsets of the fields and determine the size of the struct
         FieldState fieldState;
         bool isunion = isUnionDeclaration() !is null;
+        const failures = tentativeSizingFailures;
         for (size_t i = 0; i < members.length; i++)
         {
             Dsymbol s = (*members)[i];
             s.setFieldOffset(this, &fieldState, isunion);
+        }
+        if (tentativeSizingFailures != failures)
+        {
+            // Might be resolvable later, see `dmd.dsymbolsem.tentativelySizeFieldStruct`.
+            foreach (f; fields)
+                f.offset = 0;
+            fields.setDim(0);
+            structsize = 0;
+            alignsize = 0;
+            sizeok = Sizeok.none;
+            return;
         }
         if (type.ty == Terror)
         {

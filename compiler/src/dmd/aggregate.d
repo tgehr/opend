@@ -40,6 +40,18 @@ import dmd.tokens;
 import dmd.typesem : defaultInit;
 import dmd.visitor;
 
+/// Active `dmd.dsymbolsem.tentativelySizeFieldStruct` calls, innermost last
+package(dmd) __gshared TentativeSizing*[] tentativeSizings;
+
+/// Failures to set a field offset while sizing tentatively
+package(dmd) __gshared size_t tentativeSizingFailures;
+
+package(dmd) struct TentativeSizing
+{
+    AggregateDeclaration parent;    /// aggregate of the field
+    bool cyclic;                    /// `parent` itself turned out to be needed
+}
+
 /**
  * The ClassKind enum is used in AggregateDeclaration AST nodes to
  * specify the linkage type of the struct/class/interface or if it
@@ -232,6 +244,20 @@ extern (C++) abstract class AggregateDeclaration : ScopeDsymbol
             return true;    // succeeded to calculate instance size.
 
     Lfail:
+        // While sizing tentatively (see `dmd.dsymbolsem.tentativelySizeFieldStruct`),
+        // the forward reference may be resolvable later, unless it is cyclic.
+        if (tentativeSizings.length)
+        {
+            // Recursive definitions, i.e. this aggregate (transitively)
+            // contains itself or the aggregate of a tentatively sized field,
+            // are reported right away.
+            bool cyclic = sizeok == Sizeok.inProcess;
+            foreach (t; tentativeSizings)
+                if (cyclic || t.parent == this)
+                    t.cyclic = cyclic = true;
+            if (!cyclic)
+                return false;
+        }
         // There's unresolvable forward reference.
         if (type != Type.terror)
             error(loc, "%s `%s` no size because of forward reference", kind, toPrettyChars);
